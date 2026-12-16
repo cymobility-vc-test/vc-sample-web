@@ -1,0 +1,53 @@
+# VulnerabilityCore: added by the VulnerabilityCore GitHub App.
+#
+# On the events below this sends the checked-out code to VulnerabilityCore, which generates
+# the SBOM, matches it against its vulnerability catalog and reports a "VulnerabilityCore"
+# check (and, on a pull request, a comment). Require that check in the branch protection
+# rule to block merges that add vulnerabilities above the policy.
+#
+# No secret is stored: each run proves this repository with a GitHub OIDC token
+# (permissions: id-token: write) that only VulnerabilityCore accepts.
+name: VulnerabilityCore
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: vulncore-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vulncore:
+    name: Send code to VulnerabilityCore
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Send to VulnerabilityCore
+        env:
+          VULNCORE_URL: "https://vulnerability-core-qa-cymobility.azurewebsites.net"
+        run: |
+          set -euo pipefail
+          token="$(curl -sS --fail -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${VULNCORE_URL}" | jq -r '.value')"
+          echo "::add-mask::${token}"
+          archive="${RUNNER_TEMP}/vulncore-source.zip"
+          zip -q -r -y "${archive}" . -x '.git/*' '*/.git/*' '.git'
+          echo "Archive: $(du -h "${archive}" | cut -f1)"
+          curl -sS --fail-with-body --retry 3 --retry-delay 20 --retry-connrefused \
+            -X POST "${VULNCORE_URL}/api/integrations/github/upload" \
+            -H "X-GitHub-OIDC-Token: ${token}" \
+            -F "file=@${archive};type=application/zip"
+          echo
